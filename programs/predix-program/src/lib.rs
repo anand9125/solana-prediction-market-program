@@ -16,7 +16,7 @@ pub mod predix_program {
     use std::cmp;
 
     use anchor_lang::prelude::program_option::COption;
-    use anchor_spl::token::{Burn, MintTo, Transfer};
+    use anchor_spl::token::{Burn, CloseAccount, MintTo, Transfer};
 
     use super::*;
 
@@ -42,6 +42,8 @@ pub mod predix_program {
         market.no_total = 0;
         market.expiration_timestamp = expiration_timestamp;
         market.bump = ctx.bumps.market;
+        market.outcome = MarketOutcome::Undecided;
+        market.is_settled = false;
 
         Ok(())
     }
@@ -60,16 +62,17 @@ pub mod predix_program {
             Clock::get()?.unix_timestamp < market.expiration_timestamp,
             ErrorCode::MarketExpired
         );
-        require!(!fills.is_empty(), ErrorCode::InvalidAmount);
+        msg!("Processing {} fills", fills.len());
+        require!(!fills.is_empty(), ErrorCode::InvalidAccounts);
 
         let market_id = market.market_id.to_le_bytes();
         let seed = &[b"market", market_id.as_ref(), &[market.bump]];
         let signer = &[&seed[..]];
 
-        let expected = fills.len().checked_mul(7).ok_or(ErrorCode::MathOverflow)?;
+        let expected = fills.len().checked_mul(6).ok_or(ErrorCode::MathOverflow)?;
         require!(
             ctx.remaining_accounts.len() == expected,
-            ErrorCode::InvalidAmount
+            ErrorCode::InvalidAccounts
         );
 
         let mut idx: usize = 0;
@@ -151,7 +154,7 @@ pub mod predix_program {
             }
             require!(
                 seller_ata.delegated_amount >= fill.shares,
-                ErrorCode::InvalidAmount
+                ErrorCode::InvalidDelegate
             );
 
             match buyer_collateral.delegate {
@@ -161,7 +164,7 @@ pub mod predix_program {
 
             require!(
                 buyer_collateral.delegated_amount >= fill.price,
-                ErrorCode::InvalidAmount
+                ErrorCode::InvalidDelegate
             );
 
             token::transfer(
@@ -195,7 +198,7 @@ pub mod predix_program {
 
     pub fn split_token(ctx: Context<SplitToken>, market_id: u64, amount: u64) -> Result<()> {
         let market = &mut ctx.accounts.market;
-        require!(market.is_settled, ErrorCode::MarketAlreadySettled);
+        require!(!market.is_settled, ErrorCode::MarketAlreadySettled);
         require!(market.market_id == market_id, ErrorCode::InvalidMarket);
         require!(
             Clock::get()?.unix_timestamp < market.expiration_timestamp,
@@ -256,14 +259,17 @@ pub mod predix_program {
 
         Ok(())
     }
-    pub fn merge_tokens(ctx: Context<MergeToken>, market_id: u64) -> Result<()> {
+    pub fn merge_tokens(ctx: Context<MergeToken>, market_id: u64, amount: u64) -> Result<()> {
         let market = &mut ctx.accounts.market;
         require!(!market.is_settled, ErrorCode::MarketAlreadySettled);
         require!(
             Clock::get()?.unix_timestamp < market.expiration_timestamp,
             ErrorCode::MarketExpired
         );
-        let min_amount = cmp::min(ctx.accounts.yes_ata.amount, ctx.accounts.no_ata.amount);
+        let min_amount = cmp::min(
+            ctx.accounts.yes_ata.amount,
+            cmp::min(ctx.accounts.no_ata.amount, amount),
+        );
         let market_id = market_id.to_le_bytes();
         let seed = &[b"market", market_id.as_ref(), &[market.bump]];
         let signer = &[&seed[..]];
@@ -274,7 +280,7 @@ pub mod predix_program {
                 Burn {
                     mint: ctx.accounts.yes_mint.to_account_info(),
                     from: ctx.accounts.yes_ata.to_account_info(),
-                    authority: market.to_account_info(),
+                    authority: ctx.accounts.user.to_account_info(),
                 },
             ),
             min_amount,
@@ -285,7 +291,7 @@ pub mod predix_program {
                 Burn {
                     mint: ctx.accounts.no_mint.to_account_info(),
                     from: ctx.accounts.no_ata.to_account_info(),
-                    authority: market.to_account_info(),
+                    authority: ctx.accounts.user.to_account_info(),
                 },
             ),
             min_amount,
@@ -316,6 +322,10 @@ pub mod predix_program {
         Ok(())
     }
     pub fn set_winner(ctx: Context<SetWinner>, result: bool, outcome: MarketOutcome) -> Result<()> {
+        require!(
+            !ctx.accounts.market.is_settled,
+            ErrorCode::MarketAlreadySettled
+        );
         let market = &mut ctx.accounts.market;
         market.is_settled = result;
         market.outcome = outcome;
@@ -323,67 +333,106 @@ pub mod predix_program {
     }
 
     pub fn claim_reward(ctx: Context<ClaimRewards>, market_id: u64) -> Result<()> {
-        let market = &ctx.accounts.market;
-        require!(market.is_settled, ErrorCode::MarketNotSettled);
+        let market = &mut ctx.accounts.market;
 
-        let market_id = market_id.to_le_bytes();
+        require!(market.is_settled, ErrorCode::MarketNotSettled);
+        require!(market.market_id == market_id, ErrorCode::InvalidMarket);
+        // must provide at least one of the outcome ATA
+        require!(
+            ctx.accounts.yes_ata.is_some() || ctx.accounts.no_ata.is_some(),
+            ErrorCode::InvalidTokenAccount
+        );
+
+        let market_id = market.market_id.to_le_bytes();
         let seed = &[b"market", market_id.as_ref(), &[market.bump]];
         let signer = &[&seed[..]];
 
-        if market.outcome == MarketOutcome::Yes {
-            let amount = ctx.accounts.yes_ata.amount;
-            token::burn(
-                CpiContext::new(
-                    ctx.accounts.token_program.to_account_info(),
-                    Burn {
-                        mint: ctx.accounts.yes_mint.to_account_info(),
-                        from: ctx.accounts.yes_ata.to_account_info(),
-                        authority: market.to_account_info(),
-                    },
-                ),
-                amount,
-            )?;
+        let yes_amt: u64 = ctx.accounts.yes_ata.as_ref().map(|a| a.amount).unwrap_or(0);
+        let no_amt: u64 = ctx.accounts.no_ata.as_ref().map(|a| a.amount).unwrap_or(0);
 
-            token::transfer(
+        if let Some(yes_ata) = ctx.accounts.yes_ata.as_ref() {
+            if yes_amt > 0 {
+                anchor_spl::token::burn(
+                    CpiContext::new(
+                        ctx.accounts.token_program.to_account_info(),
+                        anchor_spl::token::Burn {
+                            mint: ctx.accounts.yes_mint.to_account_info(),
+                            from: yes_ata.to_account_info(),
+                            authority: ctx.accounts.user.to_account_info(), // user owns ATA
+                        },
+                    ),
+                    yes_amt,
+                )?;
+            }
+            if yes_amt == 0 {
+                token::close_account(CpiContext::new(
+                    ctx.accounts.token_program.to_account_info(),
+                    CloseAccount {
+                        account: yes_ata.to_account_info(),
+                        destination: ctx.accounts.user.to_account_info(), // gets rent back
+                        authority: ctx.accounts.user.to_account_info(),   // user owns the ATA
+                    },
+                ))?;
+            }
+        }
+
+        if let Some(no_ata) = ctx.accounts.no_ata.as_ref() {
+            if no_amt > 0 {
+                anchor_spl::token::burn(
+                    CpiContext::new(
+                        ctx.accounts.token_program.to_account_info(),
+                        anchor_spl::token::Burn {
+                            mint: ctx.accounts.no_mint.to_account_info(),
+                            from: no_ata.to_account_info(),
+                            authority: ctx.accounts.user.to_account_info(),
+                        },
+                    ),
+                    no_amt,
+                )?;
+            }
+            if no_amt == 0 {
+                token::close_account(CpiContext::new(
+                    ctx.accounts.token_program.to_account_info(),
+                    CloseAccount {
+                        account: no_ata.to_account_info(),
+                        destination: ctx.accounts.user.to_account_info(),
+                        authority: ctx.accounts.user.to_account_info(),
+                    },
+                ))?;
+            }
+        }
+
+        // payout only for the winning side (0 if missing)
+        let pay_amt = match market.outcome {
+            MarketOutcome::Yes => yes_amt,
+            MarketOutcome::No => no_amt,
+            MarketOutcome::Undecided => 0,
+        };
+
+        if pay_amt > 0 {
+            anchor_spl::token::transfer(
                 CpiContext::new_with_signer(
                     ctx.accounts.token_program.to_account_info(),
-                    Transfer {
+                    anchor_spl::token::Transfer {
                         from: ctx.accounts.collateral_vault.to_account_info(),
                         to: ctx.accounts.user_collateral.to_account_info(),
                         authority: market.to_account_info(),
                     },
                     signer,
                 ),
-                amount,
-            )?;
-        } else if market.outcome == MarketOutcome::No {
-            let amount = ctx.accounts.no_ata.amount;
-            token::burn(
-                CpiContext::new(
-                    ctx.accounts.token_program.to_account_info(),
-                    Burn {
-                        mint: ctx.accounts.no_mint.to_account_info(),
-                        from: ctx.accounts.no_ata.to_account_info(),
-                        authority: market.to_account_info(),
-                    },
-                ),
-                amount,
-            )?;
-
-            token::transfer(
-                CpiContext::new_with_signer(
-                    ctx.accounts.token_program.to_account_info(),
-                    Transfer {
-                        from: ctx.accounts.collateral_vault.to_account_info(),
-                        to: ctx.accounts.user_collateral.to_account_info(),
-                        authority: market.to_account_info(),
-                    },
-                    signer,
-                ),
-                amount,
+                pay_amt,
             )?;
         }
 
+        market.yes_total = market
+            .yes_total
+            .checked_sub(yes_amt)
+            .ok_or(ErrorCode::MathOverflow)?;
+        market.no_total = market
+            .no_total
+            .checked_sub(no_amt)
+            .ok_or(ErrorCode::MathOverflow)?;
+        
         Ok(())
     }
 }
@@ -433,7 +482,7 @@ pub struct ExecuteMatch<'info> {
     pub market: Account<'info, Market>,
 
     #[account(mut)]
-    pub matcher: Signer<'info>,
+    pub admin: Signer<'info>,
 
     pub token_program: Program<'info, Token>,
 }
@@ -575,11 +624,11 @@ pub struct ClaimRewards<'info> {
     )]
     pub no_mint: Account<'info, Mint>,
 
-    #[account(mut, constraint = yes_ata.mint == market.yes_mint @ErrorCode::InvalidTokenAccount, constraint = yes_ata.owner == user.key() @ErrorCode::InvalidTokenAccount, close = user)]
-    pub yes_ata: Account<'info, TokenAccount>,
+    #[account(mut, constraint = yes_ata.mint == market.yes_mint @ErrorCode::InvalidTokenAccount, constraint = yes_ata.owner == user.key() @ErrorCode::InvalidTokenAccount)]
+    pub yes_ata: Option<Account<'info, TokenAccount>>,
 
-    #[account(mut, constraint = no_ata.mint == market.no_mint @ErrorCode::InvalidTokenAccount, constraint = no_ata.owner == user.key() @ErrorCode::InvalidTokenAccount, close = user)]
-    pub no_ata: Account<'info, TokenAccount>,
+    #[account(mut, constraint = no_ata.mint == market.no_mint @ErrorCode::InvalidTokenAccount, constraint = no_ata.owner == user.key() @ErrorCode::InvalidTokenAccount)]
+    pub no_ata: Option<Account<'info, TokenAccount>>,
 
     pub system_program: Program<'info, System>,
     pub token_program: Program<'info, Token>,
@@ -634,4 +683,8 @@ pub enum ErrorCode {
     InvalidCollateralAccount,
     #[msg("Invalid owner")]
     InvalidOwner,
+    #[msg("Invalid accounts")]
+    InvalidAccounts,
+    #[msg("Invalid delegate")]
+    InvalidDelegate,
 }
