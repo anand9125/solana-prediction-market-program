@@ -8,11 +8,14 @@ skip-lint = false
 [programs.localnet]
 predix_program = "2FoSgViaZXUXL8txXYxc893cUSpPCuvdVZBJ9YDzUKzE"
 
+[programs.devnet]
+predix_program = "2FoSgViaZXUXL8txXYxc893cUSpPCuvdVZBJ9YDzUKzE"
+
 [registry]
 url = "https://api.apr.dev"
 
 [provider]
-cluster = "localnet"
+cluster = "devnet"
 wallet = "~/.config/solana/id.json"
 
 [scripts]

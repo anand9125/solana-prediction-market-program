@@ -388,11 +388,11 @@ describe("Predix Program", () => {
         );
 
         const remainingAcc = getRemainingAccounts(
-          [buyerCollateral.address, buyerCollateral.address],
-          [sellerCollateral.address, sellerCollateral.address],
-          [buyerYesAta.address, buyerYesAta.address],
-          [sellerYesAta.address, sellerYesAta.address],
-          [user2.publicKey, user2.publicKey],
+          [buyerCollateral.address, buyerCollateral.address], // same
+          [sellerCollateral.address, sellerCollateral.address], //diff
+          [buyerYesAta.address, buyerYesAta.address], // same
+          [sellerYesAta.address, sellerYesAta.address], // diff
+          [user2.publicKey, user2.publicKey], // buyer owner
           [user.publicKey, user.publicKey]
         );
 
