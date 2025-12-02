@@ -45,6 +45,18 @@ pub mod predix_program {
         market.outcome = MarketOutcome::Undecided;
         market.is_settled = false;
 
+        emit!(MarketInitialized {
+            market_id,
+            market: market.key(),
+            authority: market.authority,
+            collateral_mint: market.collateral_mint,
+            collateral_vault: market.collateral_vault,
+            metadata: market.metadata.clone(),
+            yes_mint: market.yes_mint,
+            no_mint: market.no_mint,
+            expiration_timestamp,
+        });
+
         Ok(())
     }
 
@@ -193,6 +205,12 @@ pub mod predix_program {
                 fill.shares,
             )?;
         }
+        emit!(MatchExecuted {
+            market_id: market.market_id,
+            market: market.key(),
+            admin: ctx.accounts.admin.key(),
+            fills_executed: fills,
+        });
         Ok(())
     }
 
@@ -257,6 +275,12 @@ pub mod predix_program {
             .checked_add(amount)
             .ok_or(ErrorCode::MathOverflow)?;
 
+        emit!(TokensSplit {
+            market_id: market.market_id,
+            market: market.key(),
+            user: ctx.accounts.user.key(),
+            amount,
+        });
         Ok(())
     }
     pub fn merge_tokens(ctx: Context<MergeToken>, market_id: u64, amount: u64) -> Result<()> {
@@ -319,6 +343,12 @@ pub mod predix_program {
             .checked_sub(min_amount)
             .ok_or(ErrorCode::MathOverflow)?;
 
+        emit!(TokensMerged {
+            market_id: market.market_id,
+            market: market.key(),
+            user: ctx.accounts.user.key(),
+            amount: min_amount,
+        });
         Ok(())
     }
     pub fn set_winner(ctx: Context<SetWinner>, result: bool, outcome: MarketOutcome) -> Result<()> {
@@ -329,6 +359,12 @@ pub mod predix_program {
         let market = &mut ctx.accounts.market;
         market.is_settled = result;
         market.outcome = outcome;
+        
+        emit!(MarketSettled {
+            market_id: market.market_id,
+            market: market.key(),
+            outcome,
+        });
         Ok(())
     }
 
@@ -432,7 +468,13 @@ pub mod predix_program {
             .no_total
             .checked_sub(no_amt)
             .ok_or(ErrorCode::MathOverflow)?;
-        
+
+        emit!(RewardsClaimed {
+            market_id: market.market_id,
+            market: market.key(),
+            user: ctx.accounts.user.key(),
+            amount: pay_amt,
+        });
         Ok(())
     }
 }
@@ -519,23 +561,30 @@ pub struct SplitToken<'info> {
     pub no_mint: Account<'info, Mint>,
 
     #[account(
-        mut,
-        constraint = yes_ata.mint == market.yes_mint,
-        constraint = yes_ata.owner == user.key()
+        init_if_needed,
+        payer = admin,
+        associated_token::mint = yes_mint,
+        associated_token::authority = user,
     )]
     pub yes_ata: Account<'info, TokenAccount>,
 
     #[account(
-        mut,
-        constraint = no_ata.mint == market.no_mint,
-        constraint = no_ata.owner == user.key()
+        init_if_needed,
+        payer = admin,
+        associated_token::mint = no_mint,
+        associated_token::authority = user,
     )]
     pub no_ata: Account<'info, TokenAccount>,
 
     #[account(mut)]
     pub user: Signer<'info>,
 
+    #[account(mut)]
+    pub admin: Signer<'info>,
+
     pub token_program: Program<'info, Token>,
+    pub associated_token_program: Program<'info, AssociatedToken>,
+    pub system_program: Program<'info, System>,
 }
 
 #[derive(Accounts)]
@@ -687,4 +736,52 @@ pub enum ErrorCode {
     InvalidAccounts,
     #[msg("Invalid delegate")]
     InvalidDelegate,
+}
+
+#[event]
+pub struct MarketInitialized {
+    pub market_id: u64,
+    pub market: Pubkey,
+    pub authority: Pubkey,
+    pub collateral_mint: Pubkey,
+    pub collateral_vault: Pubkey,
+    pub metadata: String,
+    pub yes_mint: Pubkey,
+    pub no_mint: Pubkey,
+    pub expiration_timestamp: i64,
+}
+
+#[event]
+pub struct MarketSettled {
+    pub market_id: u64,
+    pub market: Pubkey,
+    pub outcome: MarketOutcome,
+}
+#[event]
+pub struct RewardsClaimed {
+    pub market_id: u64,
+    pub market: Pubkey,
+    pub user: Pubkey,
+    pub amount: u64,
+}
+#[event]
+pub struct TokensMerged {
+    pub market_id: u64,
+    pub market: Pubkey,
+    pub user: Pubkey,
+    pub amount: u64,
+}
+#[event]
+pub struct TokensSplit {
+    pub market_id: u64,
+    pub market: Pubkey,
+    pub user: Pubkey,
+    pub amount: u64,
+}
+#[event]
+pub struct MatchExecuted {
+    pub market_id: u64,
+    pub market: Pubkey,
+    pub admin: Pubkey,
+    pub fills_executed: Vec<MatchFill>,
 }

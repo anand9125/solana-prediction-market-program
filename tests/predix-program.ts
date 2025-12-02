@@ -87,9 +87,14 @@ describe("Predix Program", () => {
     vaultPDA = vaultPda;
   });
   describe("Initialize Market", () => {
-    it("should initialize a market successfully", async () => {
+    it("should initialize a market successfully and listen to event", async () => {
       const metadataURL = "Some metadata about the market";
       const endTime = new BN(Math.floor(Date.now() / 1000) + 60 * 60 * 24); // 24 hours from now
+
+      let eventReceived: any = null;
+      let listener = program.addEventListener("marketInitialized", (event) => {
+        eventReceived = event;
+      });
       const tx = await program.methods
         .initializeMarket(marketId, metadataURL, endTime)
         .accounts({
@@ -98,6 +103,29 @@ describe("Predix Program", () => {
         })
         .signers([admin])
         .rpc();
+
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await program.removeEventListener(listener);
+
+      expect(eventReceived).to.not.be.null;
+      expect(eventReceived.marketId.toString()).to.equal(marketId.toString());
+      expect(eventReceived.market.toBase58()).to.equal(marketPDA.toBase58());
+      expect(eventReceived.authority.toBase58()).to.equal(
+        admin.publicKey.toBase58()
+      );
+      expect(eventReceived.collateralMint.toBase58()).to.equal(
+        collateralMint.toBase58()
+      );
+      expect(eventReceived.collateralVault.toBase58()).to.equal(
+        vaultPDA.toBase58()
+      );
+      expect(eventReceived.metadata).to.equal(metadataURL);
+      expect(eventReceived.yesMint.toBase58()).to.equal(yesMint.toBase58());
+      expect(eventReceived.noMint.toBase58()).to.equal(noMint.toBase58());
+
+      expect(eventReceived.expirationTimestamp.toNumber()).to.equal(
+        endTime.toNumber()
+      );
 
       const marketAccount = await program.account.market.fetch(marketPDA);
       expect(marketAccount.authority.toBase58()).to.equal(
@@ -162,21 +190,15 @@ describe("Predix Program", () => {
 
         expect(balance.value.uiAmount).to.equal(3);
 
-        //get user yes and no ata or create if not exist
-        const userYesAta = await getOrCreateAssociatedTokenAccount(
-          provider.connection,
-          user,
+        const userYesAta = await getAssociatedTokenAddress(
           yesMint,
           user.publicKey
         );
 
-        const userNoAta = await getOrCreateAssociatedTokenAccount(
-          provider.connection,
-          user,
+        const userNoAta = await getAssociatedTokenAddress(
           noMint,
           user.publicKey
         );
-
         // approve the program to spend user's collateral tokens
         await approve(
           provider.connection,
@@ -186,31 +208,45 @@ describe("Predix Program", () => {
           user.publicKey,
           amount.toNumber()
         );
+
+        let eventReceived: any = null;
+        let listener = program.addEventListener("tokensSplit", (event) => {
+          eventReceived = event;
+        });
         await program.methods
           .splitToken(marketId, amount)
           .accounts({
             collateralVault: vaultPDA,
             userCollateral: userCollateral,
-            yesAta: userYesAta.address,
-            noAta: userNoAta.address,
             user: user.publicKey,
+            admin: admin.publicKey,
             noMint: noMint,
             yesMint: yesMint,
           })
-          .signers([user])
+          .signers([user, admin])
           .rpc();
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        await program.removeEventListener(listener);
+
+        expect(eventReceived).to.not.be.null;
+        expect(eventReceived.marketId.toString()).to.equal(marketId.toString());
+        expect(eventReceived.market.toBase58()).to.equal(marketPDA.toBase58());
+        expect(eventReceived.user.toBase58()).to.equal(
+          user.publicKey.toBase58()
+        );
+        expect(eventReceived.amount.toNumber()).to.equal(amount.toNumber());
 
         const market = await program.account.market.fetch(marketPDA);
         const yesBalance = await provider.connection.getTokenAccountBalance(
-          userYesAta.address
+          userYesAta
         );
         const noBalance = await provider.connection.getTokenAccountBalance(
-          userNoAta.address
+          userNoAta
         );
         const vaultBalance = await provider.connection.getTokenAccountBalance(
           vaultPDA
         );
-        
+
         expect(market.yesTotal.toNumber()).to.equal(amount.toNumber());
         expect(market.noTotal.toNumber()).to.equal(amount.toNumber());
 
@@ -249,8 +285,6 @@ describe("Predix Program", () => {
           .accounts({
             collateralVault: vaultPDA,
             userCollateral: userCollateral.address,
-            yesAta: userYesAta.address,
-            noAta: userNoAta.address,
             user: user.publicKey,
             noMint: noMint,
             yesMint: yesMint,
@@ -288,6 +322,10 @@ describe("Predix Program", () => {
         user.publicKey
       );
 
+      let eventReceived: any = null;
+      let listener = program.addEventListener("tokensMerged", (event) => {
+        eventReceived = event;
+      });
       await program.methods
         .mergeTokens(marketId, amount)
         .accounts({
@@ -302,6 +340,15 @@ describe("Predix Program", () => {
         })
         .signers([user])
         .rpc();
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await program.removeEventListener(listener);
+
+      expect(eventReceived).to.not.be.null;
+      expect(eventReceived.marketId.toString()).to.equal(marketId.toString());
+      expect(eventReceived.market.toBase58()).to.equal(marketPDA.toBase58());
+      expect(eventReceived.user.toBase58()).to.equal(user.publicKey.toBase58());
+      expect(eventReceived.amount.toNumber()).to.equal(amount.toNumber());
+
       const collateralBalance =
         await provider.connection.getTokenAccountBalance(
           userCollateral.address
@@ -396,6 +443,11 @@ describe("Predix Program", () => {
           [user.publicKey, user.publicKey]
         );
 
+        let eventReceived: any = null;
+        let listener = program.addEventListener("matchExecuted", (event) => {
+          eventReceived = event;
+        });
+
         await program.methods
           .executeMatchMulti(fills)
           .accounts({
@@ -405,6 +457,23 @@ describe("Predix Program", () => {
           .remainingAccounts(remainingAcc)
           .signers([admin])
           .rpc();
+
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        await program.removeEventListener(listener);
+
+        expect(eventReceived).to.not.be.null;
+        expect(eventReceived.marketId.toString()).to.equal(marketId.toString());
+        expect(eventReceived.market.toBase58()).to.equal(marketPDA.toBase58());
+        expect(eventReceived.admin.toBase58()).to.equal(
+          admin.publicKey.toBase58()
+        );
+        expect(eventReceived.fillsExecuted.length).to.equal(2);
+        expect(eventReceived.fillsExecuted[0].shares.toNumber()).to.equal(500000);
+        expect(eventReceived.fillsExecuted[0].price.toNumber()).to.equal(600000);
+        expect(eventReceived.fillsExecuted[0].side).to.have.property("yes");
+        expect(eventReceived.fillsExecuted[1].shares.toNumber()).to.equal(500000);
+        expect(eventReceived.fillsExecuted[1].price.toNumber()).to.equal(400000);
+        expect(eventReceived.fillsExecuted[1].side).to.have.property("yes");
 
         const sellerCollateralBalance =
           await provider.connection.getTokenAccountBalance(
@@ -436,6 +505,12 @@ describe("Predix Program", () => {
     it("should settle the market successfully", async () => {
       const result = true;
       const outcome = { yes: {} };
+
+      let eventReceived: any = null;
+      let listener = program.addEventListener("marketSettled", (event) => {
+        eventReceived = event;
+      });
+
       await program.methods
         .setWinner(result, outcome)
         .accounts({
@@ -444,6 +519,15 @@ describe("Predix Program", () => {
         })
         .signers([admin])
         .rpc();
+
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+      await program.removeEventListener(listener);
+
+      expect(eventReceived).to.not.be.null;
+      expect(eventReceived.marketId.toString()).to.equal(marketId.toString());
+      expect(eventReceived.market.toBase58()).to.equal(marketPDA.toBase58());
+      expect(eventReceived.outcome).to.have.property("yes");
+      expect(eventReceived.outcome.yes).to.deep.equal({});
 
       const marketAccount = await program.account.market.fetch(marketPDA);
 
@@ -478,14 +562,19 @@ describe("Predix Program", () => {
           yesMint,
           user2.publicKey
         );
-        
+
         const userCollateral = await getOrCreateAssociatedTokenAccount(
           provider.connection,
           user2,
           collateralMint,
           user2.publicKey
         );
-  
+
+        let eventReceived: any = null;
+        let listener = program.addEventListener("rewardsClaimed", (event) => {
+          eventReceived = event;
+        });
+
         await program.methods
           .claimReward(marketId)
           .accounts({
@@ -500,25 +589,35 @@ describe("Predix Program", () => {
           })
           .signers([user2])
           .rpc();
-  
-        const userYesBalance =
-          await provider.connection.getTokenAccountBalance(
-            userYesAta.address
-          );
-          const userCollateralBalance =
+
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+        await program.removeEventListener(listener);
+
+        expect(eventReceived).to.not.be.null;
+        expect(eventReceived.marketId.toString()).to.equal(marketId.toString());
+        expect(eventReceived.market.toBase58()).to.equal(marketPDA.toBase58());
+        expect(eventReceived.user.toBase58()).to.equal(
+          user2.publicKey.toBase58()
+        );
+        expect(eventReceived.amount.toNumber()).to.equal(1000000);
+
+        const userYesBalance = await provider.connection.getTokenAccountBalance(
+          userYesAta.address
+        );
+        const userCollateralBalance =
           await provider.connection.getTokenAccountBalance(
             userCollateral.address
           );
-          const market = await program.account.market.fetch(marketPDA);
-          const vault = await provider.connection.getTokenAccountBalance(
-            vaultPDA
-          );
-          
-          expect(userCollateralBalance.value.uiAmount).to.equal(1);
-          expect(userYesBalance.value.uiAmount).to.equal(0);
-          expect(market.yesTotal.toNumber()).to.equal(0);
-          expect(market.noTotal.toNumber()).to.equal(1000000);
-          expect(vault.value.uiAmount).to.equal(0);
+        const market = await program.account.market.fetch(marketPDA);
+        const vault = await provider.connection.getTokenAccountBalance(
+          vaultPDA
+        );
+
+        expect(userCollateralBalance.value.uiAmount).to.equal(1);
+        expect(userYesBalance.value.uiAmount).to.equal(0);
+        expect(market.yesTotal.toNumber()).to.equal(0);
+        expect(market.noTotal.toNumber()).to.equal(1000000);
+        expect(vault.value.uiAmount).to.equal(0);
       } catch (error) {
         console.error("Error redeeming winnings:", error);
       }
