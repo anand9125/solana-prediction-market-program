@@ -109,7 +109,7 @@ describe("Predix Program", () => {
 
       expect(eventReceived).to.not.be.null;
       expect(eventReceived.marketId.toString()).to.equal(marketId.toString());
-      expect(eventReceived.market.toBase58()).to.equal(marketPDA.toBase58());
+      expect(eventReceived.marketPda.toBase58()).to.equal(marketPDA.toBase58());
       expect(eventReceived.authority.toBase58()).to.equal(
         admin.publicKey.toBase58()
       );
@@ -119,7 +119,7 @@ describe("Predix Program", () => {
       expect(eventReceived.collateralVault.toBase58()).to.equal(
         vaultPDA.toBase58()
       );
-      expect(eventReceived.metadata).to.equal(metadataURL);
+      expect(eventReceived.metadataUrl).to.equal(metadataURL);
       expect(eventReceived.yesMint.toBase58()).to.equal(yesMint.toBase58());
       expect(eventReceived.noMint.toBase58()).to.equal(noMint.toBase58());
 
@@ -131,7 +131,7 @@ describe("Predix Program", () => {
       expect(marketAccount.authority.toBase58()).to.equal(
         admin.publicKey.toBase58()
       );
-      expect(marketAccount.metadata).to.equal(metadataURL);
+      expect(marketAccount.metadataUrl).to.equal(metadataURL);
       expect(marketAccount.collateralVault.toBase58()).to.equal(
         vaultPDA.toBase58()
       );
@@ -525,7 +525,7 @@ describe("Predix Program", () => {
 
       expect(eventReceived).to.not.be.null;
       expect(eventReceived.marketId.toString()).to.equal(marketId.toString());
-      expect(eventReceived.market.toBase58()).to.equal(marketPDA.toBase58());
+      expect(eventReceived.marketPda.toBase58()).to.equal(marketPDA.toBase58());
       expect(eventReceived.outcome).to.have.property("yes");
       expect(eventReceived.outcome.yes).to.deep.equal({});
 

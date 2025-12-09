@@ -32,7 +32,7 @@ pub mod predix_program {
             ErrorCode::InvalidExpirationTimestamp
         );
         market.authority = ctx.accounts.admin.key();
-        market.metadata = metadata;
+        market.metadata_url = metadata;
         market.collateral_vault = ctx.accounts.vault.key();
         market.collateral_mint = ctx.accounts.collateral_mint.key();
         market.yes_mint = ctx.accounts.yes_mint.key();
@@ -47,11 +47,11 @@ pub mod predix_program {
 
         emit!(MarketInitialized {
             market_id,
-            market: market.key(),
+            market_pda: market.key(),
             authority: market.authority,
             collateral_mint: market.collateral_mint,
             collateral_vault: market.collateral_vault,
-            metadata: market.metadata.clone(),
+            metadata_url: market.metadata_url.clone(),
             yes_mint: market.yes_mint,
             no_mint: market.no_mint,
             expiration_timestamp,
@@ -88,7 +88,8 @@ pub mod predix_program {
         );
 
         let mut idx: usize = 0;
-
+        let mut seller_owner: Option<&AccountInfo> = None;
+        let mut buyer_owner: Option<&AccountInfo> = None;
         for fill in fills.iter() {
             let buyer_collateral_info = &ctx.remaining_accounts[idx];
             idx += 1;
@@ -98,9 +99,9 @@ pub mod predix_program {
             idx += 1;
             let seller_outcome_info = &ctx.remaining_accounts[idx];
             idx += 1;
-            let buyer_owner = &ctx.remaining_accounts[idx];
+            buyer_owner = Some(&ctx.remaining_accounts[idx]);
             idx += 1;
-            let seller_owner = &ctx.remaining_accounts[idx];
+            seller_owner = Some(&ctx.remaining_accounts[idx]);
             idx += 1;
 
             let buyer_collateral: Account<TokenAccount> = Account::try_from(buyer_collateral_info)?;
@@ -121,19 +122,19 @@ pub mod predix_program {
             );
 
             require!(
-                buyer_collateral.owner == buyer_owner.key(),
+                buyer_collateral.owner == buyer_owner.unwrap().key(),
                 ErrorCode::InvalidOwner
             );
             require!(
-                buyer_ata.owner == buyer_owner.key(),
+                buyer_ata.owner == buyer_owner.unwrap().key(),
                 ErrorCode::InvalidOwner
             );
             require!(
-                seller_collateral.owner == seller_owner.key(),
+                seller_collateral.owner == seller_owner.unwrap().key(),
                 ErrorCode::InvalidOwner
             );
             require!(
-                seller_ata.owner == seller_owner.key(),
+                seller_ata.owner == seller_owner.unwrap().key(),
                 ErrorCode::InvalidOwner
             );
 
@@ -207,10 +208,13 @@ pub mod predix_program {
         }
         emit!(MatchExecuted {
             market_id: market.market_id,
-            market: market.key(),
+            market_pda: market.key(),
             admin: ctx.accounts.admin.key(),
+            buyer: buyer_owner.unwrap().key(),
+            seller: seller_owner.unwrap().key(),
             fills_executed: fills,
         });
+
         Ok(())
     }
 
@@ -277,7 +281,7 @@ pub mod predix_program {
 
         emit!(TokensSplit {
             market_id: market.market_id,
-            market: market.key(),
+            market_pda: market.key(),
             user: ctx.accounts.user.key(),
             amount,
         });
@@ -345,24 +349,28 @@ pub mod predix_program {
 
         emit!(TokensMerged {
             market_id: market.market_id,
-            market: market.key(),
+            market_pda: market.key(),
             user: ctx.accounts.user.key(),
             amount: min_amount,
         });
         Ok(())
     }
-    pub fn set_winner(ctx: Context<SetWinner>, result: bool, outcome: MarketOutcome) -> Result<()> {
+    pub fn set_winner(
+        ctx: Context<SetWinner>,
+        is_settled: bool,
+        outcome: MarketOutcome,
+    ) -> Result<()> {
         require!(
             !ctx.accounts.market.is_settled,
             ErrorCode::MarketAlreadySettled
         );
         let market = &mut ctx.accounts.market;
-        market.is_settled = result;
+        market.is_settled = is_settled;
         market.outcome = outcome;
-        
+
         emit!(MarketSettled {
             market_id: market.market_id,
-            market: market.key(),
+            market_pda: market.key(),
             outcome,
         });
         Ok(())
@@ -471,7 +479,7 @@ pub mod predix_program {
 
         emit!(RewardsClaimed {
             market_id: market.market_id,
-            market: market.key(),
+            market_pda: market.key(),
             user: ctx.accounts.user.key(),
             amount: pay_amt,
         });
@@ -741,11 +749,11 @@ pub enum ErrorCode {
 #[event]
 pub struct MarketInitialized {
     pub market_id: u64,
-    pub market: Pubkey,
+    pub market_pda: Pubkey,
     pub authority: Pubkey,
     pub collateral_mint: Pubkey,
     pub collateral_vault: Pubkey,
-    pub metadata: String,
+    pub metadata_url: String,
     pub yes_mint: Pubkey,
     pub no_mint: Pubkey,
     pub expiration_timestamp: i64,
@@ -754,34 +762,36 @@ pub struct MarketInitialized {
 #[event]
 pub struct MarketSettled {
     pub market_id: u64,
-    pub market: Pubkey,
+    pub market_pda: Pubkey,
     pub outcome: MarketOutcome,
 }
 #[event]
 pub struct RewardsClaimed {
     pub market_id: u64,
-    pub market: Pubkey,
+    pub market_pda: Pubkey,
     pub user: Pubkey,
     pub amount: u64,
 }
 #[event]
 pub struct TokensMerged {
     pub market_id: u64,
-    pub market: Pubkey,
+    pub market_pda: Pubkey,
     pub user: Pubkey,
     pub amount: u64,
 }
 #[event]
 pub struct TokensSplit {
     pub market_id: u64,
-    pub market: Pubkey,
+    pub market_pda: Pubkey,
     pub user: Pubkey,
     pub amount: u64,
 }
 #[event]
 pub struct MatchExecuted {
     pub market_id: u64,
-    pub market: Pubkey,
+    pub market_pda: Pubkey,
     pub admin: Pubkey,
+    pub buyer: Pubkey,
+    pub seller: Pubkey,
     pub fills_executed: Vec<MatchFill>,
 }

@@ -12,7 +12,7 @@ pub enum MarketOutcome {
 pub struct Market {
     pub authority: Pubkey,
     #[max_len(256)]
-    pub metadata: String,
+    pub metadata_url: String,
     pub collateral_vault: Pubkey,
     pub collateral_mint: Pubkey,
     pub yes_mint: Pubkey,
